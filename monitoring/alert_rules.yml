@@ -1,0 +1,95 @@
+groups:
+  - name: platform_slo
+    interval: 30s
+    rules:
+      # SLO: 99.95% availability (22 minutes downtime/month)
+      - alert: PlatformAvailabilitySLOBreach
+        expr: |
+          (1 - (
+            rate(http_requests_total{service="metamask-api",status!~"5.."}[5m]) /
+            rate(http_requests_total{service="metamask-api"}[5m])
+          )) * 100 > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "MetaMask API SLO breach — error rate {{ $value | humanize }}%"
+          description: "Error rate exceeds 0.05% SLO threshold. DR failover may be required."
+          runbook: "https://wiki.consensys.internal/runbooks/slo-breach"
+
+      # Error budget burn rate (fast burn — 14.4x hourly)
+      - alert: ErrorBudgetFastBurn
+        expr: |
+          sum(rate(http_requests_total{service="metamask-api",status=~"5.."}[1h])) /
+          sum(rate(http_requests_total{service="metamask-api"}[1h])) > 14.4 * 0.0005
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Error budget fast burn — MetaMask API"
+          description: "Burning error budget at 14.4x rate. Immediate action required."
+
+  - name: ci_cd_pipeline
+    interval: 60s
+    rules:
+      # Deployment frequency drop (DORA)
+      - alert: DeploymentFrequencyDrop
+        expr: increase(deployments_total{service="metamask-api",environment="production"}[24h]) == 0
+        for: 25h
+        labels:
+          severity: warning
+          dora: deployment_frequency
+        annotations:
+          summary: "No production deployments in 25+ hours"
+          description: "DORA metric: deployment frequency has dropped. Check CI/CD pipeline health."
+
+      # Failed canary deployments
+      - alert: CanaryRollbackDetected
+        expr: increase(deployment_rollbacks_total{type="canary"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Canary deployment rolled back"
+          description: "A canary deployment was automatically rolled back. Check error rate and logs."
+
+  - name: security_compliance
+    interval: 60s
+    rules:
+      # WAF blocking rate spike
+      - alert: WAFBlockRateHigh
+        expr: rate(aws_waf_blocked_requests_total[5m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WAF blocking > 100 requests/second"
+          description: "Possible DDoS or credential stuffing attack. Review WAF logs."
+
+      # Vault secrets approaching expiry
+      - alert: VaultSecretExpiringSoon
+        expr: vault_secret_ttl_seconds < 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault secret expiring within 24 hours: {{ $labels.secret_path }}"
+
+  - name: kubernetes_platform
+    interval: 30s
+    rules:
+      - alert: PodCrashLooping
+        expr: rate(kube_pod_container_status_restarts_total{namespace="metamask-api"}[15m]) * 60 > 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pod crash-looping: {{ $labels.namespace }}/{{ $labels.pod }}"
+
+      - alert: DeploymentUnavailable
+        expr: kube_deployment_status_replicas_unavailable{namespace="metamask-api"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deployment has unavailable replicas: {{ $labels.deployment }}"
